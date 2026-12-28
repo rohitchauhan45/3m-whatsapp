@@ -39,6 +39,9 @@ import { validatePreviewRows } from '@/lib/utils/taskImportValidation';
 import { invalidateAdminTasks, invalidateDashboardQueries, queryKeys } from '@/lib/query-keys';
 import {
   getTimeRangeOptions,
+  TIME_RANGE_OPTIONS,
+  searchDashboardUsers,
+  type DashboardUserOption,
   type TimeRange,
   type TaskStatusFilter,
   type UserStatusFilter,
@@ -57,6 +60,7 @@ import {
   type PaginationMeta,
 } from '@/lib/services/dashboardService';
 import { formatDayMonthYearFromIso, formatCompletedAtTime } from '@/lib/utils/taskTabDate';
+import { inputValueToTaskDate } from '@/lib/utils/taskImportValidation';
 import { editTask } from '@/lib/services/taskService';
 import { cachedQueryOptions } from '@/lib/query-config';
 import { useToast } from '@/lib/providers/toast-provider';
@@ -241,21 +245,36 @@ function StatCard({
   value,
   icon: Icon,
   iconColor,
+  onClick,
 }: {
   title: string;
   value: number;
   icon: React.ElementType;
   iconColor: string;
+  onClick?: () => void;
 }) {
-  return (
-    <div className="bg-white border border-gray-200 rounded-xl p-3 flex items-center gap-3 max-md:gap-2 shadow-sm min-w-0">
+  const className =
+    'bg-white border border-gray-200 rounded-xl p-3 flex items-center gap-3 max-md:gap-2 shadow-sm min-w-0';
+
+  const content = (
+    <>
       <Icon size={38} className={`shrink-0 max-md:size-6 ${iconColor}`} strokeWidth={2} />
       <div className="min-w-0">
         <p className="text-[15px] max-md:text-xs text-gray-500 font-medium truncate">{title}</p>
         <p className="text-[26px] max-md:text-xl font-semibold text-gray-700 tabular-nums leading-tight">{value}</p>
       </div>
-    </div>
+    </>
   );
+
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={`${className} w-full text-left`}>
+        {content}
+      </button>
+    );
+  }
+
+  return <div className={className}>{content}</div>;
 }
 
 function TableFilters({
@@ -357,6 +376,16 @@ const TASK_STATUS_FILTER_OPTIONS: { value: TaskStatusFilter; label: string }[] =
   { value: 'cancelled', label: 'Cancelled' },
   { value: 'pending', label: 'Pending' },
   { value: 'inprogress', label: 'In Progress' },
+  { value: 'completed', label: 'Complete' },
+  { value: 'all', label: 'All' },
+];
+
+const OVERVIEW_TASK_STATUS_FILTER_OPTIONS: { value: TaskStatusFilter; label: string }[] = [
+  { value: 'notsend', label: 'No Action' },
+  { value: 'remark', label: 'Remark' },
+  { value: 'delayed', label: 'Delayed' },
+  { value: 'cancelled', label: 'Cancelled' },
+  { value: 'pending', label: 'Pending' },
   { value: 'completed', label: 'Complete' },
   { value: 'all', label: 'All' },
 ];
@@ -798,7 +827,7 @@ function PaginationBar({
           aria-label="Rows per page"
           className="text-sm border border-gray-200 rounded-lg px-2 py-1.5 bg-white max-md:min-h-10"
         >
-          {[10, 20, 50].map((n) => (
+          {[10, 20, 50, 100].map((n) => (
             <option key={n} value={n}>
               {n} rows
             </option>
@@ -837,6 +866,8 @@ type AdminDashboardProps = {
   initialSearch?: string;
   initialTimeRange?: TimeRange;
   onAddTask?: () => void;
+  /** Dashboard home: all-day default, user picker, calendar, and status together. */
+  overview?: boolean;
 };
 
 export default function AdminDashboard({
@@ -844,16 +875,21 @@ export default function AdminDashboard({
   initialSearch = '',
   initialTimeRange = 'today',
   onAddTask,
+  overview = false,
 }: AdminDashboardProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { showToast, showError } = useToast();
-  const [taskTimeRange, setTaskTimeRange] = useState<TimeRange>(initialTimeRange);
+  const [taskTimeRange, setTaskTimeRange] = useState<TimeRange>(overview ? 'all' : initialTimeRange);
+  const [exactDate, setExactDate] = useState('');
+  const [userQuery, setUserQuery] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [selectedUser, setSelectedUser] = useState<DashboardUserOption | null>(null);
   const [userTimeRange, setUserTimeRange] = useState<TimeRange>('today');
   const [search, setSearch] = useState(initialSearch);
   const [searchInput, setSearchInput] = useState(initialSearch);
   const [page, setPage] = useState(1);
-  const [limit, setLimit] = useState(10);
+  const [limit, setLimit] = useState(overview ? 100 : 10);
   const [taskDetailModal, setTaskDetailModal] = useState<TaskDetailModalData | null>(null);
   const [taskEditForm, setTaskEditForm] = useState<TaskEditForm | null>(null);
   const [addTaskForm, setAddTaskForm] = useState<TaskAddForm | null>(null);
@@ -988,8 +1024,9 @@ export default function AdminDashboard({
   };
 
   useEffect(() => {
+    if (overview) return;
     setTaskTimeRange(initialTimeRange);
-  }, [initialTimeRange]);
+  }, [initialTimeRange, overview]);
 
   useEffect(() => {
     setSearchInput(initialSearch);
@@ -1005,8 +1042,25 @@ export default function AdminDashboard({
   }, [searchInput]);
 
   useEffect(() => {
+    const timer = setTimeout(() => setUserSearch(userQuery.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [userQuery]);
+
+  const activeTaskTime: TimeRange = exactDate ? inputValueToTaskDate(exactDate) : taskTimeRange;
+  const selectedUserId = selectedUser?.id;
+
+  useEffect(() => {
     setPage(1);
-  }, [taskTimeRange, userTimeRange, taskStatusFilter, userStatusFilter, search, tab]);
+  }, [
+    taskTimeRange,
+    exactDate,
+    userTimeRange,
+    taskStatusFilter,
+    userStatusFilter,
+    search,
+    selectedUserId,
+    tab,
+  ]);
 
   useEffect(() => {
     if (!reportMenuOpen) return;
@@ -1035,29 +1089,46 @@ export default function AdminDashboard({
   };
 
   const taskCardsQuery = useQuery({
-    queryKey: queryKeys.dashboard.taskCards(taskTimeRange),
-    queryFn: () => fetchTaskCards(taskTimeRange),
+    queryKey: queryKeys.dashboard.taskCards({
+      time: activeTaskTime,
+      status: overview ? taskStatusFilter : undefined,
+      userId: overview ? selectedUserId : undefined,
+    }),
+    queryFn: () =>
+      fetchTaskCards(
+        activeTaskTime,
+        overview ? { status: taskStatusFilter, userId: selectedUserId } : undefined,
+      ),
     enabled: tab === 'task',
     ...cachedQueryOptions,
   });
 
   const taskTableQuery = useQuery({
     queryKey: queryKeys.dashboard.taskTable({
-      time: taskTimeRange,
+      time: activeTaskTime,
       status: taskStatusFilter,
       page,
       limit,
-      search,
+      search: overview ? undefined : search,
+      userId: overview ? selectedUserId : undefined,
     }),
     queryFn: () =>
       fetchTaskTable({
-        time: taskTimeRange,
+        time: activeTaskTime,
         status: taskStatusFilter,
         page,
         limit,
-        search: search || undefined,
+        search: overview ? undefined : search || undefined,
+        userId: overview ? selectedUserId : undefined,
       }),
     enabled: tab === 'task',
+    ...cachedQueryOptions,
+  });
+
+  const dashboardUsersQuery = useQuery({
+    queryKey: queryKeys.dashboard.dashboardUsers(userSearch),
+    queryFn: () => searchDashboardUsers(userSearch),
+    enabled: overview && tab === 'task' && userSearch.length > 0,
     ...cachedQueryOptions,
   });
 
@@ -1092,11 +1163,13 @@ export default function AdminDashboard({
     (tab === 'task' && (taskCardsQuery.isLoading || taskTableQuery.isLoading)) ||
     (tab === 'user' && (userCardsQuery.isLoading || userTableQuery.isLoading));
 
-  const taskTimeRangeOptions = getTimeRangeOptions(taskTimeRange);
+  const taskTimeRangeOptions = overview
+    ? [{ value: 'all', label: 'All' }, ...TIME_RANGE_OPTIONS]
+    : getTimeRangeOptions(taskTimeRange);
   const userTimeRangeOptions = getTimeRangeOptions(userTimeRange);
   const reportDateLabel =
     taskTimeRangeOptions.find((option) => option.value === taskTimeRange)?.label ?? 'Today';
-  const showTaskDateCol = showsDateColumn(taskTimeRange);
+  const showTaskDateCol = showsDateColumn(activeTaskTime);
   const showUserDateCol = showsDateColumn(userTimeRange);
   const isAllFilter = taskStatusFilter === 'all';
   const isRemarkFilter = taskStatusFilter === 'remark';
@@ -1104,7 +1177,8 @@ export default function AdminDashboard({
   const isPendingFilter = taskStatusFilter === 'pending';
   const isCompletedFilter = taskStatusFilter === 'completed';
   const isCancelledFilter = taskStatusFilter === 'cancelled';
-  const showTaskStatusCol = isAllFilter || isPendingFilter || isDelayedFilter;
+  const isNotSendFilter = taskStatusFilter === 'notsend';
+  const showTaskStatusCol = isAllFilter || isPendingFilter || isDelayedFilter || isNotSendFilter;
   const showTaskReasonCol = !isAllFilter && (isRemarkFilter || isCancelledFilter);
   const showExtraTimeCol = !isAllFilter && isDelayedFilter;
   const showHowMuchCompleteCol = !isAllFilter && isDelayedFilter;
@@ -1155,42 +1229,95 @@ export default function AdminDashboard({
             <div className="space-y-5 max-md:space-y-3">
               {taskCardsQuery.data && (
                 <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 max-md:gap-2.5">
-                  <StatCard
-                    title="Remark"
-                    value={taskCardsQuery.data.remarkTask}
-                    icon={MessageSquare}
-                    iconColor="text-amber-600"
-                  />
-                  <StatCard
-                    title="Delayed"
-                    value={taskCardsQuery.data.delayedTask}
-                    icon={Clock}
-                    iconColor="text-orange-600"
-                  />
-                  <StatCard
-                    title="Cancelled"
-                    value={taskCardsQuery.data.cancelledTask}
-                    icon={UserX}
-                    iconColor="text-red-600"
-                  />
-                  <StatCard
-                    title="In Progress"
-                    value={taskCardsQuery.data.inProgress}
-                    icon={Activity}
-                    iconColor="text-brand-primary"
-                  />
-                  <StatCard
-                    title="Complete"
-                    value={taskCardsQuery.data.complete}
-                    icon={CheckCircle2}
-                    iconColor="text-green-600"
-                  />
-                  <StatCard
-                    title="All"
-                    value={taskCardsQuery.data.totalTask}
-                    icon={ClipboardList}
-                    iconColor="text-purple-600"
-                  />
+                  {overview ? (
+                    <>
+                      <StatCard
+                        title="All Task"
+                        value={taskCardsQuery.data.totalTask}
+                        icon={ClipboardList}
+                        iconColor="text-purple-600"
+                        onClick={() => setTaskStatusFilter('all')}
+                      />
+                      <StatCard
+                        title="No Action Task"
+                        value={taskCardsQuery.data.notSendTask ?? 0}
+                        icon={Clock}
+                        iconColor="text-brand-primary"
+                        onClick={() =>
+                          setTaskStatusFilter(taskStatusFilter === 'notsend' ? 'all' : 'notsend')
+                        }
+                      />
+                      <StatCard
+                        title="Completed Task"
+                        value={taskCardsQuery.data.complete}
+                        icon={CheckCircle2}
+                        iconColor="text-green-600"
+                        onClick={() =>
+                          setTaskStatusFilter(taskStatusFilter === 'completed' ? 'all' : 'completed')
+                        }
+                      />
+                      <StatCard
+                        title="Cancelled Task"
+                        value={taskCardsQuery.data.cancelledTask}
+                        icon={UserX}
+                        iconColor="text-red-600"
+                        onClick={() =>
+                          setTaskStatusFilter(taskStatusFilter === 'cancelled' ? 'all' : 'cancelled')
+                        }
+                      />
+                      <StatCard
+                        title="Present Days"
+                        value={taskCardsQuery.data.presentDays ?? 0}
+                        icon={CalendarCheck}
+                        iconColor="text-emerald-600"
+                      />
+                      <StatCard
+                        title="Absent Days"
+                        value={taskCardsQuery.data.absentDays ?? 0}
+                        icon={UserX}
+                        iconColor="text-orange-600"
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <StatCard
+                        title="Remark"
+                        value={taskCardsQuery.data.remarkTask}
+                        icon={MessageSquare}
+                        iconColor="text-amber-600"
+                      />
+                      <StatCard
+                        title="Delayed"
+                        value={taskCardsQuery.data.delayedTask}
+                        icon={Clock}
+                        iconColor="text-orange-600"
+                      />
+                      <StatCard
+                        title="Cancelled"
+                        value={taskCardsQuery.data.cancelledTask}
+                        icon={UserX}
+                        iconColor="text-red-600"
+                      />
+                      <StatCard
+                        title="In Progress"
+                        value={taskCardsQuery.data.inProgress}
+                        icon={Activity}
+                        iconColor="text-brand-primary"
+                      />
+                      <StatCard
+                        title="Complete"
+                        value={taskCardsQuery.data.complete}
+                        icon={CheckCircle2}
+                        iconColor="text-green-600"
+                      />
+                      <StatCard
+                        title="All"
+                        value={taskCardsQuery.data.totalTask}
+                        icon={ClipboardList}
+                        iconColor="text-purple-600"
+                      />
+                    </>
+                  )}
                 </div>
               )}
 
@@ -1254,17 +1381,106 @@ export default function AdminDashboard({
             </div>
 
             <div className="flex flex-col flex-1 min-h-0">
-              <TableFilters
-                searchValue={searchInput}
-                onSearchChange={setSearchInput}
-                searchPlaceholder="Search tasks..."
-                timeRange={taskTimeRange}
-                timeRangeOptions={taskTimeRangeOptions}
-                onTimeRangeChange={setTaskTimeRange}
-                leftSlot={
-                  <TaskStatusFilterBar value={taskStatusFilter} onChange={setTaskStatusFilter} />
-                }
-              />
+              {overview ? (
+                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-4">
+                  <div className="relative w-full lg:w-96">
+                    <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                    <input
+                      value={userQuery}
+                      onChange={(e) => {
+                        setSelectedUser(null);
+                        setUserQuery(e.target.value);
+                      }}
+                      placeholder="Search user name or number"
+                      aria-label="Search user name or number"
+                      className="w-full pl-9 pr-16 py-2.5 text-sm border border-gray-200 rounded-full focus:outline-none focus:ring-2 focus:ring-brand-primary/20 bg-white max-md:min-h-11"
+                    />
+                    {(selectedUser || userQuery) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedUser(null);
+                          setUserQuery('');
+                        }}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium text-gray-500 hover:text-gray-800"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    {userSearch.length > 0 && (
+                      <div className="absolute z-40 mt-1 w-full rounded-xl border border-gray-200 bg-white shadow-lg max-h-56 overflow-y-auto">
+                        {dashboardUsersQuery.isLoading && (
+                          <p className="px-3 py-2 text-sm text-gray-400">Searching...</p>
+                        )}
+                        {!dashboardUsersQuery.isLoading &&
+                          (dashboardUsersQuery.data?.length ?? 0) === 0 && (
+                            <p className="px-3 py-2 text-sm text-gray-400">No user found</p>
+                          )}
+                        {dashboardUsersQuery.data?.map((user) => {
+                          const checked = selectedUser?.id === user.id;
+                          return (
+                            <label
+                              key={user.id}
+                              className="flex w-full cursor-pointer items-start gap-2.5 px-3 py-2 text-left hover:bg-gray-50"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  setSelectedUser(checked ? null : user);
+                                }}
+                                aria-label={`Select ${user.name}`}
+                                className="mt-1 h-4 w-4 shrink-0 rounded border-gray-300 text-brand-primary focus:ring-brand-primary/30"
+                              />
+                              <span className="flex min-w-0 flex-col">
+                                <span className="text-sm font-medium text-gray-900">{user.name}</span>
+                                <span className="text-xs text-gray-500">{user.number}</span>
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <Dropdown
+                      value={taskStatusFilter}
+                      onChange={(value) => setTaskStatusFilter(value as TaskStatusFilter)}
+                      options={OVERVIEW_TASK_STATUS_FILTER_OPTIONS}
+                      align="right"
+                    />
+                    <input
+                      type="date"
+                      value={exactDate}
+                      onChange={(e) => setExactDate(e.target.value)}
+                      className="rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-brand-primary/20 max-md:min-h-11"
+                      aria-label="Pick a date"
+                    />
+                    <Dropdown
+                      value={taskTimeRange}
+                      onChange={(value) => {
+                        setExactDate('');
+                        setTaskTimeRange(value as TimeRange);
+                      }}
+                      options={taskTimeRangeOptions}
+                      align="right"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <TableFilters
+                  searchValue={searchInput}
+                  onSearchChange={setSearchInput}
+                  searchPlaceholder="Search tasks..."
+                  timeRange={taskTimeRange}
+                  timeRangeOptions={taskTimeRangeOptions}
+                  onTimeRangeChange={setTaskTimeRange}
+                  leftSlot={
+                    <TaskStatusFilterBar value={taskStatusFilter} onChange={setTaskStatusFilter} />
+                  }
+                />
+              )}
 
               {isLoading ? (
                 <AdminTableSkeleton />
@@ -1486,14 +1702,16 @@ export default function AdminDashboard({
                         />
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setAddUserOpen(true)}
-                      className={`${ui.btnPrimary} max-md:w-full`}
-                    >
-                      <UserPlus size={16} />
-                      Add User
-                    </button>
+                    {!overview && (
+                      <button
+                        type="button"
+                        onClick={() => setAddUserOpen(true)}
+                        className={`${ui.btnPrimary} max-md:w-full`}
+                      >
+                        <UserPlus size={16} />
+                        Add User
+                      </button>
+                    )}
                   </div>
                 </>
               )}

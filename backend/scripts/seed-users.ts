@@ -9,20 +9,20 @@ async function seedUsers() {
 
     // Check if users already exist
     const existingAdmin = await prisma.user.findUnique({
-      where: { email: "3m.mukesh.06@gmail.com" },
+      where: { email: "chauhanrohith.3277@gmail.com" },
     });
 
     // Create admin user
     if (!existingAdmin) {
-      const adminPassword = await bcrypt.hash("3M_066066", 10);
+      const adminPassword = await bcrypt.hash("r_.h_.chauhan", 10);
       const admin = await prisma.user.create({
         data: {
-          username: "mukeshbhai mistry",
-          email: "3m.mukesh.06@gmail.com",
+          username: "Rohit 45",
+          email: "chauhanrohith.3277@gmail.com",
           emailVerified: true,
           password: adminPassword,
-          name: "Mukeshbhai Mistry",
-          number: "919601702929",
+          name: "Rohit 45",
+          number: "917698489306",
           role: "admin",
           provider: "local",
         },

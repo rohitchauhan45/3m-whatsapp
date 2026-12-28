@@ -4,6 +4,7 @@ import { authenticateToken, requireAdmin } from "../../../middlewares/jwt";
 import { normalizeSheetDate } from "../../../libraries/util/Task/readfromxl";
 import { resendFailedAssignTask } from "../../Task/Assign/service";
 import {
+    searchDashboardUsers,
     taskCardDetails,
     taskTable,
     userCardDetails,
@@ -48,6 +49,19 @@ function parseTimeRange(raw: unknown): timeRange {
     );
 }
 
+/** Task dashboard allows "all" (no date filter). Other tabs stay on a real range. */
+function parseTaskTimeRange(raw: unknown): timeRange {
+    if (String(raw ?? "today").trim().toLowerCase() === "all") return "all";
+    return parseTimeRange(raw);
+}
+
+function parseOptionalUserId(raw: unknown): string | undefined {
+    if (typeof raw !== "string") return undefined;
+    const value = raw.trim();
+    if (!value || value.length > 64) return undefined;
+    return value;
+}
+
 /** Message tab also allows "all" (no date filter). */
 function parseMessageTimeRange(raw: unknown): MessageTimeRange {
     if (String(raw ?? "").trim().toLowerCase() === "all") return "all";
@@ -64,9 +78,10 @@ function parseTaskStatusFilter(raw: unknown): TaskTableStatusFilter | undefined 
     if (value === "delayed") return "delayed";
     if (value === "ontrack" || value === "inprogress") return "inprogress";
     if (value === "pending") return "pending";
+    if (value === "notsend" || value === "not_send" || value === "noaction") return "notsend";
     throw new AppError(
         "Validation error",
-        "Invalid status. Use: all, remark, inprogress, pending, completed, cancelled, delayed",
+        "Invalid status. Use: all, remark, inprogress, pending, completed, cancelled, delayed, notsend",
         400
     );
 }
@@ -108,7 +123,10 @@ export const routes = (): Router => {
         requireAdmin,
         async (req: Request, res: Response, next: NextFunction) => {
             try {
-                const result = await taskCardDetails(parseTimeRange(req.query.time));
+                const result = await taskCardDetails(parseTaskTimeRange(req.query.time), undefined, {
+                    status: parseTaskStatusFilter(req.query.status),
+                    userId: parseOptionalUserId(req.query.userId),
+                });
                 return res.status(result.status).json(result);
             } catch (error) {
                 next(error);
@@ -126,9 +144,10 @@ export const routes = (): Router => {
                 const limit = req.query.limit ? Number(req.query.limit) : 10;
                 const search = typeof req.query.search === "string" ? req.query.search : undefined;
                 const status = parseTaskStatusFilter(req.query.status);
+                const userId = parseOptionalUserId(req.query.userId);
                 const result = await taskTable(
-                    { page, limit, search, status },
-                    parseTimeRange(req.query.time)
+                    { page, limit, search, status, userId },
+                    parseTaskTimeRange(req.query.time)
                 );
                 return res.status(200).json({ success: true, status: 200, ...result });
             } catch (error) {
@@ -180,6 +199,21 @@ export const routes = (): Router => {
             try {
                 const result = await resendFailedAssignTask(req.params.id);
                 return res.status(result.status).json(result);
+            } catch (error) {
+                next(error);
+            }
+        },
+    );
+
+    router.get(
+        "/users",
+        authenticateToken,
+        requireAdmin,
+        async (req: Request, res: Response, next: NextFunction) => {
+            try {
+                const search = typeof req.query.search === "string" ? req.query.search : "";
+                const users = await searchDashboardUsers(search);
+                return res.status(200).json({ success: true, status: 200, users });
             } catch (error) {
                 next(error);
             }

@@ -1,5 +1,6 @@
 import {
     DailyTask,
+    onTrackStatus,
     Prisma,
     Task,
     TaskFinalStatus,
@@ -9,6 +10,7 @@ import { prisma } from "../../../libraries/db";
 import { AppError } from "../../../libraries/error-handling/AppError";
 import logger from "../../../libraries/log/logger";
 import { convertTimeRangeintoDate } from "../../../libraries/util/Admin/timing";
+import { IST_OFFSET_MS } from "../../../libraries/util/Task/istDate";
 import { notifyAdminError } from "../../../libraries/util/notifyAdminError";
 import { isAssignRetryPending } from "../../Task/Assign/service";
 
@@ -109,42 +111,105 @@ function buildUserTableStatusWhere(
     }
 }
 
-export const taskCardDetails = async (time: timeRange, managerId?: string) => {
+function taskDateFilter(time: timeRange): Prisma.DateTimeFilter | undefined {
+    if (time.trim().toLowerCase() === "all") return undefined;
+    return convertTimeRangeintoDate(time);
+}
+
+/** Attendance rows use real timestamps, so shift the calendar bounds into IST. */
+function attendanceDateFilter(time: timeRange): Prisma.DateTimeFilter | undefined {
+    const dateFilter = taskDateFilter(time);
+    if (!dateFilter) return undefined;
+    const gte = dateFilter.gte instanceof Date ? dateFilter.gte : undefined;
+    const lte = dateFilter.lte instanceof Date ? dateFilter.lte : undefined;
+    if (!gte || !lte) return undefined;
+    return {
+        gte: new Date(gte.getTime() - IST_OFFSET_MS),
+        lte: new Date(lte.getTime() - IST_OFFSET_MS),
+    };
+}
+
+function andTaskWhere(
+    base: Prisma.TaskWhereInput,
+    extra: Prisma.TaskWhereInput,
+): Prisma.TaskWhereInput {
+    return { AND: [base, extra] };
+}
+
+export const taskCardDetails = async (
+    time: timeRange,
+    managerId?: string,
+    filters?: { status?: TaskTableStatusFilter; userId?: string },
+) => {
     try {
-        const dateFilter = convertTimeRangeintoDate(time);
+        const dateFilter = taskDateFilter(time);
+        const statusWhere = buildTaskTableStatusWhere(filters?.status ?? "all");
         const baseWhere: Prisma.TaskWhereInput = {
             deletedAt: null,
-            startAt: dateFilter,
+            ...(dateFilter ? { startAt: dateFilter } : {}),
+            ...(filters?.userId ? { userId: filters.userId } : {}),
             dailyTask: {
                 deletedAt: null,
             },
             ...(managerId
                 ? { user: { parentId: managerId, deletedAt: null } }
                 : {}),
+            ...statusWhere,
         };
 
-        const [inProgress, delayed, complete, remark, cancelled, pending, totaltask] = await Promise.all([
+        const attendanceWhen = attendanceDateFilter(time);
+        const [inProgress, delayed, complete, remark, cancelled, pending, totaltask, presentDays, absentDays, notSendTask] =
+            await Promise.all([
             prisma.task.count({
-                where: {
-                    ...baseWhere,
+                where: andTaskWhere(baseWhere, {
                     finaldecision: null,
                     status: { in: [TaskStaus.inProgress] },
-                },
+                }),
             }),
             prisma.task.count({
-                where: { ...baseWhere, finaldecision: null, extratTme: { not: null, gt: 0 } },
-            }),
-            prisma.task.count({ where: { ...baseWhere, finaldecision: TaskFinalStatus.completed } }),
-            prisma.task.count({ where: { ...baseWhere, finaldecision: null, status: TaskStaus.remark } }),
-            prisma.task.count({ where: { ...baseWhere, finaldecision: TaskFinalStatus.cancelled } }),
-            prisma.task.count({
-                where: { ...baseWhere, finaldecision: null, status: TaskStaus.pending },
+                where: andTaskWhere(baseWhere, {
+                    finaldecision: null,
+                    extratTme: { not: null, gt: 0 },
+                }),
             }),
             prisma.task.count({
-                where: {
-                    ...baseWhere,
+                where: andTaskWhere(baseWhere, { finaldecision: TaskFinalStatus.completed }),
+            }),
+            prisma.task.count({
+                where: andTaskWhere(baseWhere, { finaldecision: null, status: TaskStaus.remark }),
+            }),
+            prisma.task.count({
+                where: andTaskWhere(baseWhere, { finaldecision: TaskFinalStatus.cancelled }),
+            }),
+            prisma.task.count({
+                where: andTaskWhere(baseWhere, { finaldecision: null, status: TaskStaus.pending }),
+            }),
+            prisma.task.count({
+                where: andTaskWhere(baseWhere, {
                     OR: [{ status: { notIn: [TaskStaus.deleted] } }],
+                }),
+            }),
+            prisma.attendence.count({
+                where: {
+                    deletedAt: null,
+                    ...(filters?.userId ? { userId: filters.userId } : {}),
+                    ...(attendanceWhen ? { createdAt: attendanceWhen } : {}),
                 },
+            }),
+            prisma.dailyTask.count({
+                where: {
+                    deletedAt: null,
+                    finaldecision: onTrackStatus.absent,
+                    ...(dateFilter ? { date: dateFilter } : {}),
+                    ...(filters?.userId ? { userId: filters.userId } : {}),
+                    user: { deletedAt: null },
+                },
+            }),
+            prisma.task.count({
+                where: andTaskWhere(baseWhere, {
+                    finaldecision: null,
+                    status: TaskStaus.notSend,
+                }),
             }),
         ]);
 
@@ -156,6 +221,9 @@ export const taskCardDetails = async (time: timeRange, managerId?: string) => {
             cancelledTask: cancelled,
             pendingTask: pending,
             totalTask: totaltask,
+            presentDays,
+            absentDays,
+            notSendTask,
         };
 
         return {
@@ -178,7 +246,8 @@ export type TaskTableStatusFilter =
     | "inprogress"
     | "remark"
     | "completed"
-    | "cancelled";
+    | "cancelled"
+    | "notsend";
 
 function buildTaskTableStatusWhere(
     statusFilter: TaskTableStatusFilter,
@@ -192,6 +261,7 @@ function buildTaskTableStatusWhere(
     if (statusFilter === "remark") return { finaldecision: null, status: TaskStaus.remark };
     if (statusFilter === "completed") return { finaldecision: TaskFinalStatus.completed };
     if (statusFilter === "cancelled") return { finaldecision: TaskFinalStatus.cancelled };
+    if (statusFilter === "notsend") return { finaldecision: null, status: TaskStaus.notSend };
     return {};
 }
 
@@ -214,21 +284,28 @@ function buildTaskTableSearchWhere(searchTerm: string): Prisma.TaskWhereInput {
 }
 
 async function taskTableGroupedByUser(
-    query: { page?: number; limit?: number; search?: string; status?: TaskTableStatusFilter },
+    query: {
+        page?: number;
+        limit?: number;
+        search?: string;
+        status?: TaskTableStatusFilter;
+        userId?: string;
+    },
     time: timeRange,
 ): Promise<PaginationResult> {
     const page = query.page || 1;
     const limit = query.limit || 10;
     const skip = (page - 1) * limit;
     const searchTerm = query.search?.trim() || "";
-    const dateFilter = convertTimeRangeintoDate(time);
+    const dateFilter = taskDateFilter(time);
     const statusFilter = query.status ?? "remark";
 
     const where: Prisma.TaskWhereInput = {
         deletedAt: null,
+        ...(query.userId ? { userId: query.userId } : {}),
         dailyTask: {
             deletedAt: null,
-            date: dateFilter,
+            ...(dateFilter ? { date: dateFilter } : {}),
         },
         ...buildTaskTableStatusWhere(statusFilter),
         ...(searchTerm ? buildTaskTableSearchWhere(searchTerm) : {}),
@@ -301,8 +378,34 @@ async function taskTableGroupedByUser(
     };
 }
 
+export const searchDashboardUsers = async (search: string) => {
+    const term = search.trim();
+    if (!term) return [];
+
+    const digits = term.replace(/\D/g, "");
+    return prisma.user.findMany({
+        where: {
+            deletedAt: null,
+            role: "user",
+            OR: [
+                { name: { contains: term, mode: "insensitive" } },
+                { number: { contains: digits || term } },
+            ],
+        },
+        select: { id: true, name: true, number: true },
+        orderBy: { name: "asc" },
+        take: 8,
+    });
+};
+
 export const taskTable = async (
-    query: { page?: number; limit?: number; search?: string; status?: TaskTableStatusFilter } = {},
+    query: {
+        page?: number;
+        limit?: number;
+        search?: string;
+        status?: TaskTableStatusFilter;
+        userId?: string;
+    } = {},
     time: timeRange,
 ): Promise<PaginationResult> => {
     try {

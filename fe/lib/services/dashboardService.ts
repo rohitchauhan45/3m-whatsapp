@@ -49,6 +49,9 @@ export interface TaskCardData {
   remarkTask: number;
   cancelledTask: number;
   totalTask: number;
+  presentDays?: number;
+  absentDays?: number;
+  notSendTask?: number;
 }
 
 export interface UserCardData {
@@ -140,7 +143,8 @@ export type TaskStatusFilter =
   | 'pending'
   | 'completed'
   | 'cancelled'
-  | 'delayed';
+  | 'delayed'
+  | 'notsend';
 
 export type UserStatusFilter = 'all' | 'accept' | 'remaining' | 'decline';
 
@@ -150,6 +154,13 @@ type TableQuery = {
   search?: string;
   time: TimeRange;
   status?: TaskStatusFilter;
+  userId?: string;
+};
+
+export type DashboardUserOption = {
+  id: string;
+  name: string;
+  number: string;
 };
 
 type UserTableQuery = {
@@ -168,11 +179,26 @@ export function showsDateColumn(time: TimeRange): boolean {
 
 export { formatShortDisplayDate } from '@/lib/utils/taskTabDate';
 
-export async function fetchTaskCards(time: TimeRange) {
+export async function fetchTaskCards(
+  time: TimeRange,
+  filters?: { status?: TaskStatusFilter; userId?: string },
+) {
   const { data } = await apiClient.get<{ data: TaskCardData }>('/admin/dashboard/task-cards', {
-    params: { time },
+    params: {
+      time,
+      status: filters?.status,
+      userId: filters?.userId,
+    },
   });
   return data.data;
+}
+
+export async function searchDashboardUsers(search: string) {
+  const { data } = await apiClient.get<{ users: DashboardUserOption[] }>(
+    '/admin/dashboard/users',
+    { params: { search } },
+  );
+  return data.users;
 }
 
 export async function fetchTaskTable(query: TableQuery) {

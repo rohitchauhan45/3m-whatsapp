@@ -8,7 +8,9 @@ export const queryKeys = {
   cronjobs: ['cronjobs'] as const,
   dashboard: {
     root: ['dashboard'] as const,
-    taskCards: (time: TimeRange) => ['dashboard', 'task-cards', time] as const,
+    taskCards: (params: TimeRange | Record<string, unknown>) =>
+      ['dashboard', 'task-cards', params] as const,
+    dashboardUsers: (search: string) => ['dashboard', 'users', search] as const,
     taskTable: (params: Record<string, unknown>) =>
       ['dashboard', 'task-table', params] as const,
     userCards: (time: TimeRange) => ['dashboard', 'user-cards', time] as const,
